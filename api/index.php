@@ -1281,13 +1281,13 @@ function create_order($user_id, $input, $pdo)
                 }
 
                 return [
-                    'invoice' => $invoice,
+                    'invoice' => mb_substr($invoice, 0, 100),
                     'recipient_name' => mb_substr(trim((string) ($order_data['customerName'] ?? '')), 0, 100),
-                    'recipient_phone' => trim((string) ($order_data['phone'] ?? '')),
+                    'recipient_phone' => mb_substr(trim((string) ($order_data['phone'] ?? '')), 0, 40),
                     'cod_amount' => max(0, (float) ($order_data['amount'] ?? 0)),
-                    'recipient_address' => mb_substr(trim((string) ($order_data['address'] ?? '')), 0, 250),
+                    'recipient_address' => mb_substr(trim((string) ($order_data['address'] ?? '')), 0, 490),
                     'item_description' => $normalizeOptional($order_data['productName'] ?? '', 255),
-                    'note' => $normalizeOptional($order_data['note'] ?? ''),
+                    'note' => $normalizeOptional($order_data['note'] ?? '', 480),
                 ];
             };
 
@@ -1324,15 +1324,22 @@ function create_order($user_id, $input, $pdo)
 
             [$http_code, $response_body, $curl_err] = $sendSteadfastRequest($endpoint, $payload_as_php_array);
 
-            // Fallback to bulk-order if Steadfast /create_order returns a 5xx server error
+            // Retry /create_order once on 5xx with same invoice, then fallback to bulk-order if still 5xx
             if (!$is_bulk && ($response_body === false || $http_code >= 500)) {
-                $fallback_payload = ['data' => json_encode($mapped_orders)];
-                [$fb_code, $fb_body, $fb_err] = $sendSteadfastRequest($baseUrl . '/create_order/bulk-order', $fallback_payload);
-                if ($fb_body !== false && $fb_code < 500) {
-                    $http_code = $fb_code;
-                    $response_body = $fb_body;
-                    $curl_err = $fb_err;
-                    $payload_as_php_array = $fallback_payload;
+                [$retry_code, $retry_body, $retry_err] = $sendSteadfastRequest($endpoint, $payload_as_php_array);
+                if ($retry_body !== false && $retry_code < 500) {
+                    $http_code = $retry_code;
+                    $response_body = $retry_body;
+                    $curl_err = $retry_err;
+                } else {
+                    $fallback_payload = ['data' => json_encode($mapped_orders)];
+                    [$fb_code, $fb_body, $fb_err] = $sendSteadfastRequest($baseUrl . '/create_order/bulk-order', $fallback_payload);
+                    if ($fb_body !== false && $fb_code < 500) {
+                        $http_code = $fb_code;
+                        $response_body = $fb_body;
+                        $curl_err = $fb_err;
+                        $payload_as_php_array = $fallback_payload;
+                    }
                 }
             }
 
