@@ -1270,7 +1270,7 @@ function create_order($user_id, $input, $pdo)
                 if ($str === '' || strcasecmp($str, 'N/A') === 0 || strcasecmp($str, 'null') === 0) {
                     return '';
                 }
-                return $maxLen !== null ? mb_substr($str, 0, $maxLen) : $str;
+                return $maxLen !== null ? mb_substr($str, 0, $maxLen, 'UTF-8') : $str;
             };
 
             $mapOrder = static function ($order_data, $index) use ($normalizeOptional): array {
@@ -1281,21 +1281,28 @@ function create_order($user_id, $input, $pdo)
                 }
 
                 return [
-                    'invoice' => mb_substr($invoice, 0, 100),
-                    'recipient_name' => mb_substr(trim((string) ($order_data['customerName'] ?? '')), 0, 100),
-                    'recipient_phone' => mb_substr(trim((string) ($order_data['phone'] ?? '')), 0, 40),
+                    'invoice' => mb_substr($invoice, 0, 100, 'UTF-8'),
+                    'recipient_name' => mb_substr(trim((string) ($order_data['customerName'] ?? '')), 0, 100, 'UTF-8'),
+                    'recipient_phone' => mb_substr(trim((string) ($order_data['phone'] ?? '')), 0, 40, 'UTF-8'),
                     'cod_amount' => max(0, (float) ($order_data['amount'] ?? 0)),
-                    'recipient_address' => mb_substr(trim((string) ($order_data['address'] ?? '')), 0, 490),
+                    'recipient_address' => mb_substr(trim((string) ($order_data['address'] ?? '')), 0, 490, 'UTF-8'),
                     'item_description' => $normalizeOptional($order_data['productName'] ?? '', 255),
                     'note' => $normalizeOptional($order_data['note'] ?? '', 480),
                 ];
             };
 
             $sendSteadfastRequest = static function (string $url, array $payload) use ($credentials): array {
+                $json_payload = json_encode($payload, JSON_INVALID_UTF8_SUBSTITUTE);
+                if ($json_payload === false) {
+                    return [0, false, 'Failed to encode JSON payload: ' . json_last_error_msg()];
+                }
+
                 $ch = curl_init($url);
                 curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
                 curl_setopt($ch, CURLOPT_POST, true);
-                curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
+                curl_setopt($ch, CURLOPT_POSTFIELDS, $json_payload);
+                curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 15);
+                curl_setopt($ch, CURLOPT_TIMEOUT, 45);
                 curl_setopt($ch, CURLOPT_HTTPHEADER, [
                     'Api-Key: ' . $credentials['apiKey'],
                     'Secret-Key: ' . $credentials['secretKey'],
@@ -1315,7 +1322,11 @@ function create_order($user_id, $input, $pdo)
             if ($is_bulk) {
                 // For bulk orders, the 'data' value must be a JSON-encoded STRING.
                 $endpoint = $baseUrl . '/create_order/bulk-order';
-                $payload_as_php_array = ['data' => json_encode($mapped_orders)];
+                $encoded_orders = json_encode($mapped_orders, JSON_INVALID_UTF8_SUBSTITUTE);
+                if ($encoded_orders === false) {
+                    throw new Exception('Failed to encode bulk orders: ' . json_last_error_msg());
+                }
+                $payload_as_php_array = ['data' => $encoded_orders];
             } else {
                 // For single orders, the payload is just the mapped order object.
                 $endpoint = $baseUrl . '/create_order';
@@ -1332,13 +1343,16 @@ function create_order($user_id, $input, $pdo)
                     $response_body = $retry_body;
                     $curl_err = $retry_err;
                 } else {
-                    $fallback_payload = ['data' => json_encode($mapped_orders)];
-                    [$fb_code, $fb_body, $fb_err] = $sendSteadfastRequest($baseUrl . '/create_order/bulk-order', $fallback_payload);
-                    if ($fb_body !== false && $fb_code < 500) {
-                        $http_code = $fb_code;
-                        $response_body = $fb_body;
-                        $curl_err = $fb_err;
-                        $payload_as_php_array = $fallback_payload;
+                    $encoded_fallback = json_encode($mapped_orders, JSON_INVALID_UTF8_SUBSTITUTE);
+                    if ($encoded_fallback !== false) {
+                        $fallback_payload = ['data' => $encoded_fallback];
+                        [$fb_code, $fb_body, $fb_err] = $sendSteadfastRequest($baseUrl . '/create_order/bulk-order', $fallback_payload);
+                        if ($fb_body !== false && $fb_code < 500) {
+                            $http_code = $fb_code;
+                            $response_body = $fb_body;
+                            $curl_err = $fb_err;
+                            $payload_as_php_array = $fallback_payload;
+                        }
                     }
                 }
             }

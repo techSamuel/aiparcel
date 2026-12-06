@@ -1487,7 +1487,11 @@ createOrderBtn.addEventListener('click', async () => {
     try {
         const responseData = await apiCall('create_order', { storeId, orders });
         displayApiResponse(responseData);
-        await renderPlanStatus();
+        try {
+            await renderPlanStatus();
+        } catch (planErr) {
+            console.warn('Plan status refresh failed after order creation:', planErr);
+        }
     } catch (error) {
         displayApiResponse({ error: error.message, status: 'error' });
     } finally {
