@@ -1264,45 +1264,94 @@ function create_order($user_id, $input, $pdo)
     try {
         if ($courier_type === 'steadfast') {
             $baseUrl = 'https://portal.packzy.com/api/v1';
-            $endpoint = $is_bulk ? $baseUrl . '/create_order/bulk-order' : $baseUrl . '/create_order';
 
-            $mapOrder = fn($order_data, $index) => [
-                'invoice' => $order_data['orderId'] ?? "CPlus-" . time() . "-$index",
-                'recipient_name' => $order_data['customerName'],
-                'recipient_phone' => $order_data['phone'],
-                'cod_amount' => (float) $order_data['amount'],
-                'recipient_address' => $order_data['address'],
-                'item_description' => $order_data['productName'],
-                'note' => $order_data['note'] ?? ''
-            ];
+            $normalizeOptional = static function ($value, ?int $maxLen = null): string {
+                $str = trim((string) ($value ?? ''));
+                if ($str === '' || strcasecmp($str, 'N/A') === 0 || strcasecmp($str, 'null') === 0) {
+                    return '';
+                }
+                return $maxLen !== null ? mb_substr($str, 0, $maxLen) : $str;
+            };
 
-            // --- *** THE FIX IS HERE *** ---
+            $mapOrder = static function ($order_data, $index) use ($normalizeOptional): array {
+                $raw_invoice = $normalizeOptional($order_data['orderId'] ?? '');
+                $invoice = $raw_invoice !== '' ? trim(preg_replace('/[^A-Za-z0-9_-]/', '-', $raw_invoice), '-') : '';
+                if ($invoice === '') {
+                    $invoice = "CPlus-" . time() . "-$index";
+                }
+
+                return [
+                    'invoice' => $invoice,
+                    'recipient_name' => mb_substr(trim((string) ($order_data['customerName'] ?? '')), 0, 100),
+                    'recipient_phone' => trim((string) ($order_data['phone'] ?? '')),
+                    'cod_amount' => max(0, (float) ($order_data['amount'] ?? 0)),
+                    'recipient_address' => mb_substr(trim((string) ($order_data['address'] ?? '')), 0, 250),
+                    'item_description' => $normalizeOptional($order_data['productName'] ?? '', 255),
+                    'note' => $normalizeOptional($order_data['note'] ?? ''),
+                ];
+            };
+
+            $sendSteadfastRequest = static function (string $url, array $payload) use ($credentials): array {
+                $ch = curl_init($url);
+                curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+                curl_setopt($ch, CURLOPT_POST, true);
+                curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
+                curl_setopt($ch, CURLOPT_HTTPHEADER, [
+                    'Api-Key: ' . $credentials['apiKey'],
+                    'Secret-Key: ' . $credentials['secretKey'],
+                    'Content-Type: application/json',
+                    'Accept: application/json',
+                ]);
+
+                $body = curl_exec($ch);
+                $curl_err = curl_error($ch);
+                $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                curl_close($ch);
+
+                return [$code, $body, $curl_err];
+            };
+
+            $mapped_orders = array_map($mapOrder, $orders, array_keys($orders));
             if ($is_bulk) {
                 // For bulk orders, the 'data' value must be a JSON-encoded STRING.
-                $mapped_orders = array_map($mapOrder, $orders, array_keys($orders));
+                $endpoint = $baseUrl . '/create_order/bulk-order';
                 $payload_as_php_array = ['data' => json_encode($mapped_orders)];
             } else {
                 // For single orders, the payload is just the mapped order object.
-                $payload_as_php_array = $mapOrder($orders[0], 0);
+                $endpoint = $baseUrl . '/create_order';
+                $payload_as_php_array = $mapped_orders[0];
             }
 
-            $ch = curl_init($endpoint);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_POST, true);
-            curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload_as_php_array)); // This final encode is still needed
-            curl_setopt($ch, CURLOPT_HTTPHEADER, [
-                'Api-Key: ' . $credentials['apiKey'],
-                'Secret-Key: ' . $credentials['secretKey'],
-                'Content-Type: ' . 'application/json'
-            ]);
+            [$http_code, $response_body, $curl_err] = $sendSteadfastRequest($endpoint, $payload_as_php_array);
 
-            $response_body = curl_exec($ch);
-            $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            curl_close($ch);
+            // Fallback to bulk-order if Steadfast /create_order returns a 5xx server error
+            if (!$is_bulk && ($response_body === false || $http_code >= 500)) {
+                $fallback_payload = ['data' => json_encode($mapped_orders)];
+                [$fb_code, $fb_body, $fb_err] = $sendSteadfastRequest($baseUrl . '/create_order/bulk-order', $fallback_payload);
+                if ($fb_body !== false && $fb_code < 500) {
+                    $http_code = $fb_code;
+                    $response_body = $fb_body;
+                    $curl_err = $fb_err;
+                    $payload_as_php_array = $fallback_payload;
+                }
+            }
+
+            if ($response_body === false) {
+                throw new Exception('Steadfast API request failed: ' . $curl_err);
+            }
+
+            $final_payload = $payload_as_php_array;
             $final_response = json_decode($response_body, true);
 
             if ($http_code >= 400) {
-                throw new Exception($final_response['message'] ?? $response_body);
+                $err_msg = $final_response['message'] ?? '';
+                if ($err_msg === '' && !empty($final_response['errors'])) {
+                    $err_msg = json_encode($final_response['errors']);
+                }
+                if ($err_msg === '') {
+                    $err_msg = trim(preg_replace('/\s+/', ' ', strip_tags($response_body)));
+                }
+                throw new Exception($err_msg !== '' ? $err_msg : "Steadfast API returned HTTP $http_code");
             }
         } elseif ($courier_type === 'pathao') {
             // Pathao API Proxy logic

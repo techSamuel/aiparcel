@@ -537,6 +537,7 @@ saveParcelBtn.on('click', function () {
     data.cod_amount = newAmount;
     data.amount = newAmount; // Sync
     data.item_description = newProduct;
+    data.productName = newProduct;
     data.note = newNote;
 
     // 3. Update DOM (Re-render content mostly)
@@ -1464,14 +1465,15 @@ createOrderBtn.addEventListener('click', async () => {
 
     const orders = $('.parcel-card').map((i, el) => {
         const parcelData = JSON.parse($(el).data('orderData'));
+        const rawOrderId = parcelData.orderId || parcelData.order_id;
         const cleanOrder = {
             customerName: parcelData.customerName || parcelData.recipient_name,
             phone: parcelData.phone || parcelData.customerPhone || parcelData.recipient_phone,
             address: parcelData.address || parcelData.customerAddress || parcelData.recipient_address,
             amount: parcelData.amount || parcelData.cod_amount,
-            productName: parcelData.productName || parcelData.item_description,
+            productName: parcelData.item_description || parcelData.productName,
             note: parcelData.note,
-            orderId: parcelData.orderId || parcelData.order_id
+            orderId: (rawOrderId && rawOrderId !== 'N/A' && rawOrderId !== 'null') ? rawOrderId : undefined
         };
         Object.keys(cleanOrder).forEach(key => {
             if (cleanOrder[key] === null || typeof cleanOrder[key] === 'undefined') delete cleanOrder[key];

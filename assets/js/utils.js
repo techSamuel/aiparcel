@@ -167,7 +167,7 @@ function displayApiResponse(data) {
     // Case 5: Fallback for Errors and other formats
     else {
         let type = (data && (data.error || (data.type && data.type !== 'success'))) ? 'error' : 'success';
-        responseContainer.html(`<pre>${JSON.stringify(data, null, 2)}</pre>`);
+        responseContainer.empty().append($('<pre>').text(JSON.stringify(data, null, 2)));
         responseContainer.addClass(`message ${type}`);
     }
 }
